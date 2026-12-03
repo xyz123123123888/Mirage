@@ -61,7 +61,7 @@ public class MetaShow {
         if (n.contains("version_comment")) return "Mirage (H2 bridge)";
         if (n.contains("version_compile_machine")) return "x86_64";
         if (n.contains("version_compile_os")) return "Win64";
-        if (n.contains("innodb_version")) return "8.4.0";
+        if (n.contains("innodb_version")) return "9.0.0";
         if (n.contains("version")) return SqlRouter.versionStr();
         if (n.contains("hostname")) return "mirage";
         if (n.contains("socket")) return "MySQL";
@@ -89,7 +89,8 @@ public class MetaShow {
         return "";
     }
 
-    static QueryResult showVariables() {
+    /** SHOW [GLOBAL|SESSION] VARIABLES [LIKE 'pattern'] */
+    static QueryResult showVariables(String sql) {
         QueryResult qr = new QueryResult();
         qr.isResultset = true;
         qr.colNames.add("Variable_name"); qr.colTypes.add(253);
@@ -103,7 +104,9 @@ public class MetaShow {
             "version_compile_os","wait_timeout","hostname","port","protocol_version","default_storage_engine",
             "have_ssl","have_query_cache","query_cache_size","query_cache_type","log_bin","max_connections",
             "sql_auto_is_null","sql_safe_updates","default_authentication_plugin","max_connect_errors"};
+        java.util.regex.Pattern like = likePattern(sql);
         for (String k : keys) {
+            if (like != null && !like.matcher(k).find()) continue;
             List<String> row = new ArrayList<>();
             row.add(k); row.add(varValue(k));
             qr.rows.add(row);
@@ -111,7 +114,27 @@ public class MetaShow {
         return qr;
     }
 
-    static QueryResult showStatus() {
+    /**
+     * 从 SQL 中提取 LIKE 模式，编译为正则（MySQL 的 % 与 _ 转义为正则元字符）。
+     * 无 LIKE 子句时返回 null。
+     */
+    static java.util.regex.Pattern likePattern(String sql) {
+        if (sql == null) return null;
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile(
+            "(?i)\\blike\\s+'([^']*)'").matcher(sql);
+        if (!m.find()) return null;
+        String pat = m.group(1);
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < pat.length(); i++) {
+            char c = pat.charAt(i);
+            if (c == '%') sb.append(".*");
+            else if (c == '_') sb.append('.');
+            else sb.append(java.util.regex.Pattern.quote(String.valueOf(c)));
+        }
+        return java.util.regex.Pattern.compile(sb.toString(), java.util.regex.Pattern.CASE_INSENSITIVE);
+    }
+
+    static QueryResult showStatus(String sql) {
         QueryResult qr = new QueryResult();
         qr.isResultset = true;
         qr.colNames.add("Variable_name"); qr.colTypes.add(253);
@@ -121,7 +144,11 @@ public class MetaShow {
             {"Connections","1"},{"Bytes_received","1024"},{"Bytes_sent","2048"},{"Aborted_clients","0"},
             {"Aborted_connects","0"},{"Slow_queries","0"},{"Opened_tables","5"},{"Open_tables","5"}
         };
-        for (String[] kv : data) qr.rows.add(new ArrayList<>(Arrays.asList(kv)));
+        java.util.regex.Pattern like = likePattern(sql);
+        for (String[] kv : data) {
+            if (like != null && !like.matcher(kv[0]).find()) continue;
+            qr.rows.add(new ArrayList<>(Arrays.asList(kv)));
+        }
         return qr;
     }
 

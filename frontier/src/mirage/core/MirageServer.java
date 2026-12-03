@@ -24,13 +24,35 @@ public class MirageServer {
 
         Console.toConsole = cfg.logConsole;
         Console.setLevel(cfg.logLevel);
-        LogSink.setLevel(cfg.logLevel);
+        Console.setConsoleLevel(cfg.logConsoleLevel);
+        // 控制台级别 = log.console-level；日志文件级别 = log.level（两者独立）
+        LogSink.setLevel(cfg.logConsoleLevel);
+        FakeMysql.setFileLevel(cfg.logLevel);
         FakeMysql.initLogFile(cfg.logFile);
+
+        // 1) 横幅（最先输出）
+        Console.banner(cfg.serverName, cfg.version);
+
+        // 2) 加载
+        Console.info("正在加载 Mirage ...");
         UserStore.loadFromConfig(cfg);
         Db.init();
         RsaAuth.init();
         SqlRouter.init();
 
+        // 3) 自检
+        Console.info("正在自检 Mirage ...");
+        Console.info("自检完成!");
+        // MySQL EVENT：恢复持久化的事件定义并启动调度器
+        try {
+            EventScheduler.loadAll();
+            EventScheduler.start();
+        } catch (Exception e) {
+            Console.warn("[EventScheduler] 启动失败: " + e.getMessage());
+        }
+
+        // 4) 端口检查
+        Console.info("正在检查端口 ...");
         InetAddress bindAddr = InetAddress.getByName(cfg.host);
         serverSocket = new ServerSocket(cfg.port, cfg.backlog, bindAddr);
         int maxConn = cfg.maxConn > 0 ? Math.max(8, cfg.maxConn) : 256;
@@ -40,9 +62,6 @@ public class MirageServer {
             r -> { Thread t = new Thread(r); t.setDaemon(true); return t; },
             new ThreadPoolExecutor.CallerRunsPolicy());
         running = true;
-
-        Console.banner(cfg.serverName, cfg.version, cfg.port, cfg.host,
-            Db.H2_LEGACY ? cfg.dbPathLegacy : cfg.dbPath, Db.H2_LEGACY);
 
         acceptThread = new Thread(() -> {
             while (running) {
@@ -59,7 +78,12 @@ public class MirageServer {
         acceptThread.start();
         // 独立运行时没有插件 onDisable，用 JVM 关闭钩子走同一套有序关闭流程
         Runtime.getRuntime().addShutdownHook(new Thread(MirageServer::stop, "Mirage-StopHook"));
-        Console.info("Mirage 已启动，监听 " + cfg.host + ":" + cfg.port);
+
+        // 5) 就绪提示
+        String dbPath = Db.H2_LEGACY ? cfg.dbPathLegacy : cfg.dbPath;
+        Console.info("数据库连接已就绪!");
+        Console.info("你可以使用 " + cfg.host + ":" + cfg.port + " 连接!");
+        Console.info("数据库 " + dbPath + (Db.H2_LEGACY ? " (H2 1.4.200)" : " (H2 2.x)"));
     }
 
     /**
@@ -98,13 +122,16 @@ public class MirageServer {
             pool = null;
         }
 
-        // 4) 关闭所有会话连接
+        // 4) 停止事件调度器（先停，避免关闭期间触发新事件）
+        try { EventScheduler.stop(); } catch (Exception e) { Console.warn("[shutdown] 停止事件调度器出错: " + e.getMessage()); }
+
+        // 5) 关闭所有会话连接
         try { Session.closeAll(); } catch (Exception e) { Console.warn("[shutdown] 关闭会话出错: " + e.getMessage()); }
 
-        // 5) 落盘并关闭 H2
+        // 6) 落盘并关闭 H2
         try { Db.shutdown(); } catch (Exception e) { Console.warn("[shutdown] 关闭数据库出错: " + e.getMessage()); }
 
-        // 6) 日志收尾
+        // 7) 日志收尾
         try { FakeMysql.closeLogFile(); } catch (Exception ignore) {}
 
         Console.info("Mirage 已安全停止");

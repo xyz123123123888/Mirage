@@ -52,7 +52,14 @@ MySQL 8.x 协议伪服务端，后端挂 H2 数据库。让 MySQL 客户端（He
 - `COLLATE/ENGINE/CHARSET/COMMENT` 表选项 → 剥离
 
 ### H2 别名函数（注册 MySQL 缺失函数）
-REVERSE / SUBSTRING_INDEX / FIELD / DATE / TIME / DATE_FORMAT
+- **字符串**：REVERSE / SUBSTRING_INDEX / FIELD / ELT / FIND_IN_SET / FORMAT / TO_BASE64 / FROM_BASE64
+- **日期**：DATE_FORMAT（TIME(timestamp) 由方言层翻译为 CAST AS TIME）/ ADDDATE / ADDTIME /
+  TIME_TO_SEC / SEC_TO_TIME / MAKETIME / MAKEDATE / TO_DAYS / FROM_DAYS / TIME_FORMAT /
+  WEEKDAY / YEARWEEK / MICROSECOND / UNIX_TIMESTAMP / PERIOD_ADD / PERIOD_DIFF
+- **加密/编码**：MD5 / SHA1 / SHA2 / HEX / UNHEX
+- **JSON**：JSON_EXTRACT（支持 $.key / $[idx] / 嵌套）/ JSON_UNQUOTE / JSON_LENGTH / JSON_CONTAINS
+- **数学**：POW / POWER
+- 注：H2 2.x 已内置 POWER / UNIX_TIMESTAMP，注册时自动跳过（不报错）
 
 ### 元数据
 - SHOW × 20+：DATABASES/TABLES/CREATE TABLE（含 AUTO_INCREMENT+PRIMARY KEY）/CREATE DATABASE/
@@ -62,12 +69,78 @@ REVERSE / SUBSTRING_INDEX / FIELD / DATE / TIME / DATE_FORMAT
 - mysql.innodb_*
 - **@@ 变量全集（58+ 个）**：version/innodb_version/sql_mode/transaction_read_only 等
 
+### MySQL EVENT 事件调度（9.0.0 新增）
+Mirage 自带事件调度器，支持 MySQL 8 的 EVENT 语义：
+
+```sql
+CREATE EVENT ev_cleanup ON SCHEDULE EVERY 1 HOUR DO DELETE FROM logs WHERE created_at < NOW() - INTERVAL 7 DAY;
+ALTER EVENT ev_cleanup DISABLE;      -- 暂停
+ALTER EVENT ev_cleanup ENABLE;       -- 恢复
+ALTER EVENT ev_cleanup ON SCHEDULE EVERY 30 MINUTE DO ...;   -- 改调度
+DROP EVENT ev_cleanup;
+SHOW EVENTS;                          -- 查看
+SELECT * FROM information_schema.EVENTS;
+```
+
+- 调度间隔支持 SECOND / MINUTE / HOUR / DAY / WEEK / MONTH / YEAR
+- 支持 `AT 'yyyy-MM-dd HH:mm:ss'` 一次性与 `EVERY n UNIT [STARTS ts] [ENDS ts]` 周期
+- 事件定义持久化在内部表 `MIRAGE_EVENTS`，**重启后自动恢复**
+- 执行体在独立会话（独立 schema）中运行，不污染客户端会话状态
+
 ### 兼容处理
-- 存储过程/函数/触发器/事件：H2 不支持，优雅忽略
+- 存储过程/函数/触发器：H2 不支持，优雅忽略
+- **事件（EVENT）：Mirage 自带调度器，完整支持**
 - LOCK/UNLOCK TABLES、SET FOREIGN_KEY_CHECKS、SET NAMES、FLUSH PRIVILEGES
 - ANALYZE/OPTIMIZE/CHECK/REPAIR/CHECKSUM TABLE
 - 版本注释 `/*!40100 ... */`
 - 服务端预处理（COM_STMT_PREPARE）：明确报错 → Connector/J 自动回退客户端预处理
+
+### 日志分级与深度追踪（9.0.0）
+
+日志分两个**互相独立**的级别，可分别调：
+
+| 配置项 | 作用范围 | 可选值 | 默认 |
+|---|---|---|---|
+| `log.level` | **日志文件**（`logs/mirage.log`）详细程度 | DEBUG / INFO / WARN / ERROR | INFO |
+| `log.console-level` | **控制台 / 宿主 logger** 详细程度 | DEBUG / INFO | INFO |
+| `log.queries` | 是否额外记录 SQL 原文（便于按语句检索） | true / false | false |
+
+日志去向：
+
+- `logs/mirage.log` —— 连接生命周期、认证、SQL 执行追踪（耗时 / 行数 / 影响行数 / 错误码）、方言翻译前后对照
+- `data/recovery/<日期> h2db.log` —— 数据库启动自检详情（系统表数、CHECKPOINT、逐表数据页扫描结果）
+
+启动横幅已精简为阶段进度，自检明细不再刷屏：
+
+```
+  ────────────────────────────────────────
+  Mirage 9.0.0-mirage
+  A MySQL-compatible proxy backed by H2.
+  ────────────────────────────────────────
+  Java运行时   25.0.3
+  ────────────────────────────────────────
+[INFO] 正在加载 Mirage ...
+[INFO] 正在自检 Mirage ...
+[INFO] 自检完成!
+[INFO] 正在检查端口 ...
+[INFO] 数据库连接已就绪!
+[INFO] 你可以使用 127.0.0.1:3306 连接!
+[INFO] 数据库 ./data/h2db (H2 2.x)
+```
+
+> 横幅为原始文本块（无时间戳 / 级别标签）；后续行按级别标注
+> `INFO` 绿色、`WARN` 黄色、`ERROR` 红色。
+
+DEBUG 级追踪样例：
+
+```
+[101] SQL 16.254ms affected=1 | INSERT INTO lp VALUES (1, 'a')
+[101] SQL 7.63ms rows=1 cols=2 | SELECT * FROM lp WHERE v REGEXP 'x'
+[101] SQL 6.206ms ERROR code=1064 state=42000 msg=Mirage: Table "X" not found
+[SqlRouter] 方言翻译:
+  原文: SELECT DATE_ADD(NOW(), INTERVAL 1 DAY)
+  译后: SELECT DATEADD('DAY', 1, NOW())
+```
 
 ### 数据安全（极端环境）
 - **不手动删锁**：实测 H2 AUTO_SERVER 会自动接管崩溃锁；手动删锁可能导致双进程写损坏
@@ -89,6 +162,10 @@ REVERSE / SUBSTRING_INDEX / FIELD / DATE / TIME / DATE_FORMAT
 |---|---|---|---|
 | **mirage.jar** | Java **11+** | H2 2.x | `data/h2db` |
 | **mirage-java8.jar** | Java **8** | H2 1.4.200 | `data/h2db-j8` |
+
+> **两个 jar 能力对齐**：H2 2.x 与 1.4.200 的内置函数集不同（如 `LAST_DAY` 仅 2.x 有）。
+> Mirage 对此类函数采用**自带实现 + H2 ALIAS 注册**，保证两个 jar 行为完全一致
+> （Java 8 路径已用 JRE 1.8.0_451 跑通 74/74 条专项用例）。
 
 **两者都是 fat jar**（H2 已打包进去），用户只需：
 ```
@@ -193,7 +270,7 @@ run.bat       # 自动选 Java 11+（mirage.jar）或 Java 8（mirage-java8.jar�
 |---|---|---|
 | `server.host` | `0.0.0.0` | 绑定地址（`127.0.0.1` = 仅本机） |
 | `server.port` | `3306` | 监听端口 |
-| `server.name` / `server.version` | `Mirage` / `8.4.0-mirage` | 客户端可见的服务器名/版本（握手包与 `SELECT VERSION()` 同源） |
+ `Mirage` / `9.0.0-mirage` | 客户端可见的服务器名/版本（握手包与 `SELECT VERSION()` 同源） |
 | `server.backlog` / `server.maxConn` | `512` / `256` | 连接队列大小 / 最大并发连接数（最小 8） |
 | `db.path` / `db.path.legacy` | `./data/h2db` / `./data/h2db-j8` | H2 库路径（按运行时 H2 版本自动二选一） |
 | `db.user` / `db.password` | `sa` / 空 | H2 内嵌库凭据（内部用，与客户端登录无关；**已生效**，同时作用于主连接与每会话连接） |

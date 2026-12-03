@@ -4,6 +4,7 @@
 #   mirage-java8.jar  (Java 8,  H2 1.4.200)
 $ErrorActionPreference = "Continue"
 Set-Location $PSScriptRoot
+. (Join-Path $PSScriptRoot "..\tools\New-PluginJar.ps1")
 
 $JDK = "C:\Program Files\Java\jdk-25.0.3\bin"
 $JAVAC = "$JDK\javac.exe"
@@ -12,9 +13,10 @@ $JAR = "$JDK\jar.exe"
 $SRC = Get-ChildItem "src\mirage\core\*.java" | ForEach-Object { $_.FullName }
 
 function New-FatJar($classesDir, $h2Jar, $outJar) {
-    $tmp = Join-Path $PSScriptRoot "build_tmp"
-    if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }
-    New-Item -ItemType Directory $tmp | Out-Null
+    # 每次构建用全新的 staging 目录（带时间戳），避免清空旧目录时的长路径/占用问题
+    $tmp = Join-Path $PSScriptRoot ("build_tmp_" + (Get-Date -Format "yyyyMMddHHmmssfff"))
+    if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+    New-Item -ItemType Directory $tmp -Force | Out-Null
     Copy-Item "$classesDir\*" $tmp -Recurse -Force
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $h2Jar))
@@ -31,13 +33,12 @@ function New-FatJar($classesDir, $h2Jar, $outJar) {
             }
         }
     } finally { $zip.Dispose() }
-    Set-Content -Path (Join-Path $tmp "MANIFEST.MF") -Value @("Manifest-Version: 1.0","Main-Class: mirage.core.FakeMysql") -Encoding ASCII
+    # MANIFEST 由 New-PluginJar 自动生成（-MainClass 参数）
     # 按 Apache-2.0 要求，jar 内附带 LICENSE 与 NOTICE
     Copy-Item "LICENSE" (Join-Path $tmp "LICENSE") -Force
     Copy-Item "NOTICE"  (Join-Path $tmp "NOTICE")  -Force
-    if (Test-Path $outJar) { Remove-Item $outJar -Force }
-    & $JAR cfm $outJar (Join-Path $tmp "MANIFEST.MF") -C $tmp .
-    if ($LASTEXITCODE -ne 0) { throw "jar failed for $outJar" }
+    $absOut = if ([System.IO.Path]::IsPathRooted($outJar)) { $outJar } else { Join-Path $PSScriptRoot $outJar }
+    New-PluginJar -OutJar $absOut -StagingDir $tmp -MainClass "mirage.core.FakeMysql"
     Remove-Item $tmp -Recurse -Force
 }
 
