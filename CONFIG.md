@@ -1,4 +1,4 @@
-# Mirage — 配置与运行时
+﻿# Mirage — 配置与运行时
 
 > 返回 [README.md](README.md)
 
@@ -23,12 +23,12 @@
 
 | 配置项 | 默认值 | 说明 |
 |---|---|---|
-| `server.host` | `0.0.0.0` | 绑定地址。`0.0.0.0` = 所有网卡，`127.0.0.1` = 仅本机 |
-| `server.port` | `3306` | MySQL 监听端口 |
-| `server.name` | `Mirage` | 服务器名（客户端可见） |
-| `server.version` | `8.4.0-mirage` | `SELECT VERSION()` 返回值 |
-| `server.backlog` | `512` | 连接队列大小 |
-| `server.maxConn` | `256` | 最大并发连接数（线程池上限，最小 8） |
+| `host` | `0.0.0.0` | 绑定地址。`0.0.0.0` = 所有网卡，`127.0.0.1` = 仅本机 |
+| `port` | `3306` | MySQL 监听端口 |
+| `username` | `root` | **客户端登录账号名**（单账号，见下方说明） |
+| `password` | `root` | **客户端登录密码**；留空 = 免密（仅限本机调试） |
+| `backlog` | `512` | 连接队列大小 |
+| `maxConn` | `256` | 最大并发连接数（线程池上限，最小 8） |
 | `db.path` | `./data/h2db` | Java 11+ / H2 2.x 库路径 |
 | `db.path.legacy` | `./data/h2db-j8` | Java 8 / H2 1.4.200 库路径 |
 | `db.user` / `db.password` | `sa` / 空 | **H2 内嵌库的凭据（仅内部使用）**，不是客户端登录凭据 |
@@ -36,18 +36,35 @@
 | `log.queries` | `false` | 是否逐条记录 SQL（性能杀手，排障时再开） |
 | `log.console` | `true` | 是否输出到控制台 |
 | `log.file` | `./logs/mirage.log` | 日志文件路径 |
-| `log.level` | `INFO` | 最低输出级别：`DEBUG` / `INFO` / `WARN` / `ERROR` |
+| `log.level` | `INFO` | **日志文件**最低输出级别：`DEBUG` / `INFO` / `WARN` / `ERROR` |
+| `log.console-level` | `INFO` | **控制台**最低输出级别：`DEBUG` / `INFO`（独立于日志文件级别） |
 | `auth.strict` | `true` | 严格校验客户端密码；`false` = 宽松模式（未知用户直接放行，**仅调试用**） |
-| `auth.username` | `root` | **客户端登录账号名**（单账号） |
-| `auth.password` | `root` | **客户端登录密码**；留空 = 免密（仅限本机调试） |
 
-> **登录凭据说明**：客户端连 Mirage 用的是 `auth.username` / `auth.password` 指定的单一账号（MySQL 协议层认证，
+> **登录凭据说明**：客户端连 Mirage 用的是 `username` / `password` 指定的单一账号（MySQL 协议层认证，
 > 支持 `mysql_native_password` 与 `caching_sha2_password`）；
 > `db.user`/`db.password` 只是 Mirage 进程内部访问 H2 文件库的凭据，与客户端无关。
-> 默认账号是 `root / root`，**对外网暴露前务必改掉**，并把 `server.host` 收紧到 `127.0.0.1` 或内网地址。
+> 默认账号是 `root / root`，**对外网暴露前务必改掉**，并把 `host` 收紧到 `127.0.0.1` 或内网地址。
 >
 > **仅支持单账号**：出于安全考虑，Mirage 不再支持多账号，也不再响应 `CREATE USER` / `DROP USER`
 > （只返回 OK 让客户端继续）。旧格式 `user.*` / `users=a:b,c:d` 已停用，仅保留注释。
+
+## 9.0.0 配置格式变更
+
+9.0.0 把高频配置项提到文件顶部，旧版 key 继续兼容（**新 key 优先，旧 key 回落**），
+因此升级时无需改动既有 `mirage.properties`。
+
+| 旧 key（8.x，仍可用） | 新 key（9.0.0 推荐） |
+|---|---|
+| `server.host` | `host` |
+| `server.port` | `port` |
+| `server.backlog` | `backlog` |
+| `server.maxConn` | `maxConn` |
+| `auth.username` | `username` |
+| `auth.password` | `password` |
+| — | `log.console-level`（新增：控制台级别，独立于日志文件级别） |
+
+> `server.name` / `server.version` 保持原样（低频项，仍在文件里）。
+> 旧 key 若与新 key 同时存在，**以新 key 为准**。
 
 ## 关闭流程（防丢数据）
 

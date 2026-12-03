@@ -23,10 +23,6 @@ Mirage/
 │       ├── nms/       # [Done] NMS (Leaf optimizations built in, single jar)
 │       ├── folia/     # [Done] Folia standalone project (regionized multithreading)
 │       └── fabric/    # Fabric (1.21.11+ only, experimental, sources ready)
-├── mirage-nms.jar     # Deliverable: NMS
-├── mirage-folia.jar   # Deliverable: Folia
-├── mirage-velocity.jar# Deliverable: Velocity
-├── _artifacts/        # Test residue archive (local only, gitignored, never uploaded)
 └── docs/              # Architecture & design docs
 ```
 
