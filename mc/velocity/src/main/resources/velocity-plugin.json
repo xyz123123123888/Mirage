@@ -1,7 +1,7 @@
 {
   "id": "mirage",
   "name": "Mirage",
-  "version": "8.4.0-mirage",
+  "version": "@@MIRAGE_VERSION@@",
   "description": "A MySQL-compatible proxy backed by H2.",
   "authors": ["Mirage"],
   "main": "mirage.mc.proxy.MirageVelocityPlugin"

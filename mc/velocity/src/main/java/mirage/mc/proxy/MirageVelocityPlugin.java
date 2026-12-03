@@ -25,7 +25,7 @@ import mirage.core.MirageServer;
 @Plugin(
     id = "mirage",
     name = "Mirage",
-    version = "8.4.0-mirage",
+    version = "8.5.0-mirage",
     description = "A MySQL-compatible proxy backed by H2.",
     authors = {"Mirage"}
 )

@@ -1,6 +1,7 @@
-﻿# Mirage Velocity Plugin - build script
+# Mirage Velocity Plugin - build script
 $ErrorActionPreference = "Continue"
 Set-Location $PSScriptRoot
+. (Join-Path $PSScriptRoot "..\..\tools\New-PluginJar.ps1")
 
 $JDK   = "C:\Program Files\Java\jdk-25.0.3\bin"
 $JAVAC = "$JDK\javac.exe"
@@ -35,14 +36,27 @@ try {
   }
 } finally { $zip.Dispose() }
 Copy-Item "src\main\resources\velocity-plugin.json" (Join-Path $TMP "velocity-plugin.json") -Force
+
+# 从 MirageConfig.DEFAULT_VERSION 读取版本号，替换元数据里的占位符（保证与 jar 版本一致）
+            $cfgSrc = Join-Path (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path "frontier/src/mirage/core/MirageConfig.java"
+$ver = "9.0.0-mirage"
+if (Test-Path $cfgSrc) {
+  $m = Select-String -Path $cfgSrc -Pattern "DEFAULT_VERSION\s*=\s*""([^""]+)""" | Select-Object -First 1
+  if ($m -and $m.Matches.Count -gt 0) { $ver = $m.Matches[0].Groups[1].Value }
+}
+$metaPath = Join-Path $TMP "velocity-plugin.json"
+if (Test-Path $metaPath) {
+  $c = [IO.File]::ReadAllText($metaPath, [Text.Encoding]::UTF8)
+  $c = $c.Replace("@@MIRAGE_VERSION@@", $ver)
+  [IO.File]::WriteAllText($metaPath, $c, (New-Object System.Text.UTF8Encoding($false)))
+  Write-Host ("  version injected: " + $ver)
+}
 # 按 Apache-2.0 要求，jar 内附带 LICENSE 与 NOTICE
 Copy-Item "LICENSE" (Join-Path $TMP "LICENSE") -Force
 Copy-Item "NOTICE"  (Join-Path $TMP "NOTICE")  -Force
 Write-Host "  staging core class count = $((Get-ChildItem (Join-Path $TMP "mirage\core") -Filter *.class | Measure-Object).Count)"
 
 Write-Host "[3/3] Package -> $PLUGIN_JAR"
-if (Test-Path $PLUGIN_JAR) { Remove-Item $PLUGIN_JAR -Force -ErrorAction SilentlyContinue }
-& $JAR cf $PLUGIN_JAR -C $TMP .
-if ($LASTEXITCODE -ne 0) { Write-Host "  [FAIL] jar"; exit 1 }
+New-PluginJar -OutJar $PLUGIN_JAR -StagingDir $TMP -MetaFirst @("velocity-plugin.json","LICENSE","NOTICE")
 Remove-Item $TMP -Recurse -Force -ErrorAction SilentlyContinue
 Write-Host "[OK] done"

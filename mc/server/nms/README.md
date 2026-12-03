@@ -1,4 +1,4 @@
-# Mirage — NMS 插件（Bukkit / Spigot / Paper / Leaf 同源服务端）
+﻿# Mirage — NMS 插件（Bukkit / Spigot / Paper / Leaf 同源服务端）
 
 把 Mirage 的 MySQL 代理嵌入 MC 服务端，让其他插件以为连的是 MySQL，实际后端是 H2。
 
@@ -21,13 +21,13 @@ onDisable  -> MirageServer.stop()
 
 实测日志（Paper 1.21.4 / 真实 Leaf 1.21.4 / Paper 1.16.5 + Java 11 均验证过）：
 ```
-[Mirage] Loading server plugin Mirage v8.4.0-mirage
+[Mirage] Loading server plugin Mirage v9.0.0-mirage
 [Mirage] Mirage loading (STARTUP priority)...
 [Mirage] Mirage enabling, starting MySQL proxy...
 [Mirage] Mirage data folder: ...\plugins\Mirage
 [Mirage] Mirage MySQL proxy ready on 0.0.0.0:3306
 ...
-[Mirage] Disabling Mirage v8.4.0-mirage
+[Mirage] Disabling Mirage v9.0.0-mirage
 [Mirage] Mirage disabling: closing connections and flushing database...
 [Mirage] [Db] 数据库已安全关闭
 [Mirage] Mirage stopped safely (data flushed).
