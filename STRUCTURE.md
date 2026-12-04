@@ -23,10 +23,6 @@ Mirage/
 │       ├── nms/       # [已完成] NMS（内置 Leaf 优化，单 jar）
 │       ├── folia/     # [已完成] Folia 独立项目（区域化多线程分支）
 │       └── fabric/    # Fabric（仅 1.21.11+，标记不稳定，源码就绪）
-├── mirage-nms.jar     # 交付：NMS 多版本
-├── mirage-folia.jar   # 交付：Folia
-├── mirage-velocity.jar# 交付：Velocity
-├── _artifacts/        # 测试残留归档（本地保留，.gitignore 排除，不参与上传）
 └── docs/              # 架构与设计文档
 ```
 

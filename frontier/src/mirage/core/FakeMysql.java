@@ -37,18 +37,73 @@ public class FakeMysql {
         }
     }
 
-    /** 低频日志（连接/认证/错误）——始终写文件（缓冲）。 */
+    /** 日志文件最低级别：0=DEBUG 1=INFO 2=WARN 3=ERROR（来自 log.level）。 */
+    static int fileLevel = 1;
+
+    /**
+     * 低频日志（连接/认证/错误）。
+     * 写入日志文件（受 log.level 控制）；同时按 DEBUG 进控制台（受 log.console-level 控制）。
+     */
     static void log(String msg) {
         synchronized (lock) {
-            String line = "[" + new SimpleDateFormat("HH:mm:ss.SSS").format(new Date()) + "] " + msg;
-            if (logFile != null) { logFile.println(line); logFile.flush(); }
+            // 日志文件：受 log.level 控制（DEBUG 时才写）；文件内保留毫秒级时间戳
+            if (logFile != null && fileLevel <= 0) {
+                String line = "[" + new SimpleDateFormat("HH:mm:ss.SSS").format(new Date()) + "] " + msg;
+                logFile.println(line);
+                logFile.flush();
+            }
+            // 控制台：受 log.console-level 控制（DEBUG 时可见，用于实时追踪）
+            // 时间戳/级别标签由 LogSink 统一加，这里传原始 msg
+            LogSink.debug(msg);
         }
     }
 
-    /** 高频日志（每条 SQL）——默认关闭（配置控制）。 */
+    /** 设置日志文件级别（log.level）。 */
+    static void setFileLevel(String name) {
+        if (name == null) return;
+        switch (name.trim().toUpperCase()) {
+            case "DEBUG": fileLevel = 0; break;
+            case "INFO":  fileLevel = 1; break;
+            case "WARN":  fileLevel = 2; break;
+            case "ERROR": fileLevel = 3; break;
+            default: break;
+        }
+    }
+
+    /** 高频日志（每条 SQL）——受 log.queries 控制（默认关闭，避免日志膨胀）。 */
     static void logQuery(String msg) {
         if (CONFIG != null && !CONFIG.logQueries) return;
         log(msg);
+    }
+
+    /**
+     * SQL 执行追踪（DEBUG 级，进日志文件）。
+     * 记录：连接 ID、耗时、影响行数 / 返回行数、是否出错。
+     * 这是"Mirage 的所作所为"的核心审计线索。
+     *
+     * 与 log.queries 的分工：
+     *  - 本方法始终记录（行数/耗时/错误码），但**不重复打印 SQL 全文**
+     *    （SQL 全文由 [SqlRouter] 收到 SQL 那条日志负责）。
+     *  - log.queries=true 时额外打印 "Q: <原文>"，便于按 SQL 检索。
+     */
+    static void traceSql(int connId, String sql, QueryResult qr, long elapsedMicros) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("[").append(connId).append("] SQL ");
+        sb.append(elapsedMicros / 1000.0).append("ms");
+        if (qr != null) {
+            if (qr.isError) {
+                sb.append(" ERROR code=").append(qr.errorCode).append(" state=").append(qr.sqlState);
+                sb.append(" msg=").append(qr.errorMsg);
+            } else if (qr.isResultset) {
+                sb.append(" rows=").append(qr.rows.size());
+                sb.append(" cols=").append(qr.colNames.size());
+            } else {
+                sb.append(" affected=").append(qr.affectedRows);
+            }
+            if (qr.lastInsertId > 0) sb.append(" lastInsertId=").append(qr.lastInsertId);
+        }
+        sb.append(" | ").append(sql);
+        log(sb.toString());
     }
 
     static void handle(Socket s, int connId) {
@@ -59,7 +114,8 @@ public class FakeMysql {
             s.setTcpNoDelay(true);
             InputStream in = s.getInputStream();
             OutputStream out = s.getOutputStream();
-            log("=== conn#" + connId + " from " + s.getRemoteSocketAddress() + " ===");
+            log("=== conn#" + connId + " 接入自 " + s.getRemoteSocketAddress()
+                + "（线程 " + Thread.currentThread().getName() + "）===");
 
             // 1) 生成 scramble + 发握手
             // nonce 只用可打印 ASCII，避免客户端按 UTF-8 处理时被替换成 U+FFFD
@@ -143,14 +199,14 @@ public class FakeMysql {
                 if (p == null) break;
                 int cmd = p.payload[0] & 0xFF;
                 int seq = (p.seq + 1) & 0xFF;
-                if (cmd == 0x01) { log("COM_QUIT"); break; }
+                if (cmd == 0x01) { log("[" + connId + "] COM_QUIT"); break; }
                 if (cmd == 0x03) {
                     String sql = new String(p.payload, 1, p.payload.length - 1, StandardCharsets.UTF_8);
                     logQuery("[" + connId + "] Q: " + sql);
                     respond(out, sql, seq, session);
                 } else if (cmd == 0x02) { // COM_INIT_DB
                     String db = new String(p.payload, 1, p.payload.length - 1, StandardCharsets.UTF_8).trim();
-                    log("[" + connId + "] COM_INIT_DB -> " + db);
+                    log("[" + connId + "] COM_INIT_DB -> " + db + " (当前库 " + session.currentDb + ")");
                     try { session.switchDb(db); writePacket(out, okPacket(), seq); }
                     catch (Exception e) { writePacket(out, errPacket(1049, "42000", "Unknown database '" + db + "'"), seq); }
                 } else if (cmd == 0x16) { // COM_STMT_PREPARE（暂不支持）
@@ -175,13 +231,15 @@ public class FakeMysql {
                 }
             }
             s.close();
-            log("--- conn#" + connId + " closed ---");
+            log("[" + connId + "] 连接已关闭（当前库 " + session.currentDb
+                + "，累计影响行数 " + session.lastAffectedRows + "）");
         } catch (Exception e) {
-            log("conn#" + connId + " error: " + e);
+            log("[" + connId + "] 连接异常: " + e);
         } finally {
             OPEN_SOCKETS.remove(connId);
             Session.unbind();
             Session.remove(connId);
+            log("[" + connId + "] 会话已回收");
         }
     }
 
@@ -211,7 +269,11 @@ public class FakeMysql {
     }
 
     static void respond(OutputStream out, String sql, int seq, Session session) throws IOException {
+        long t0 = System.nanoTime();
         QueryResult qr = SqlRouter.route(sql, session);
+        long elapsed = System.nanoTime() - t0;
+        // SQL 执行追踪：耗时 / 影响行数 / 返回行数 / 错误（DEBUG 级，审计用）
+        traceSql(session.connId, sql, qr, elapsed / 1000L);
         if (qr.isError) {
             writePacket(out, errPacket(qr.errorCode, qr.sqlState, qr.errorMsg), seq);
             return;
@@ -367,7 +429,7 @@ public class FakeMysql {
         b.write(0x0A);
         // 握手包中的服务端版本同样来自配置，保证与 SELECT VERSION() 一致
         String ver = (CONFIG != null && CONFIG.version != null && !CONFIG.version.isEmpty())
-                ? CONFIG.version : "8.4.0-mirage";
+                ? CONFIG.version : MirageConfig.DEFAULT_VERSION;
         b.write((ver + "\0").getBytes(StandardCharsets.UTF_8));
         writeInt4(b, connId);
         b.write(scramble, 0, 8);

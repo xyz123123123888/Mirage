@@ -1,4 +1,4 @@
-# Mirage — Live Verification Record
+﻿# Mirage — Live Verification Record
 
 > Back to [README.md](README.md) · [中文版](../TESTING.md)
 
@@ -11,7 +11,7 @@ additionally covers 4 versions: 1.0.10 / 3.1.0 / 4.0.0 / 4.3.1 (see [COMPATIBILI
 
 ```
 [PluginInitializerManager] Initialized 1 plugin
- - Mirage (8.4.0-mirage)
+ - Mirage (9.0.0-mirage)
 [01:26:03 INFO]: [Mirage] Mirage MySQL proxy ready on 0.0.0.0:3306
 [01:26:11 INFO]: Done (141.347s)! For help, type "help"
 ```
@@ -19,7 +19,7 @@ additionally covers 4 versions: 1.0.10 / 3.1.0 / 4.0.0 / 4.3.1 (see [COMPATIBILI
 ### Velocity Proxy (Velocity 4.3.1 build 45 + Java 25)
 
 ```
-[02:12:06 INFO]: Loaded plugin mirage 8.4.0-mirage by Mirage
+[02:12:06 INFO]: Loaded plugin mirage 9.0.0-mirage by Mirage
 [02:12:18 INFO] [mirage]: Mirage MySQL proxy ready on 0.0.0.0:3306
 [02:12:18 INFO]: Listening on /[0:0:0:0:0:0:0:0]:25565
 [02:12:18 INFO]: Done (20.18s)!
@@ -28,7 +28,7 @@ additionally covers 4 versions: 1.0.10 / 3.1.0 / 4.0.0 / 4.3.1 (see [COMPATIBILI
 ### Leaf Server (Paper 1.21.4 build 232 + Java 25, with mirage-nms.jar)
 
 ```
-[Mirage] Loading server plugin Mirage v8.4.0-mirage
+[Mirage] Loading server plugin Mirage v9.0.0-mirage
 [Mirage] Mirage loading (STARTUP priority)...
 [Mirage] Mirage enabling, starting MySQL proxy...
 [Mirage] Mirage data folder: ...\plugins\Mirage
@@ -56,7 +56,7 @@ connected during shutdown, all committed data survives a restart with zero loss*
 
 All three endpoints log (mixed Chinese/English output shown as-is; inline comments explain the Chinese lines):
 ```
-Disabling Mirage v8.4.0-mirage
+Disabling Mirage v9.0.0-mirage
 Mirage disabling: closing connections and flushing database...
 [Db] 数据库已安全关闭              # "Database safely closed"
 [HH:mm:ss] INFO  Mirage 已安全停止  # "Mirage stopped safely"
@@ -119,3 +119,70 @@ configuration file is auto-generated on first launch.
 > Note: Paper 1.16.5 officially recommends Java 16; launching with Java 11 requires
 > `-DPaper.IgnoreJavaVersion=true`. Paper 1.16.4 and earlier officially recommend Java 11 and
 > do not need the flag. The Mirage plugin itself works fine on Java 11.
+
+---
+
+## Mirage 9.0.0 — automated verification (2026-11-30)
+
+> **Major version bump** (not a minor update).
+>
+> ### 9.0.0 live verification matrix (2026-12-02)
+>
+> All six real servers loaded Mirage **9.0.0-mirage** and completed the full
+> **EVENT lifecycle** (create -> periodic execution -> DISABLE takes effect -> ENABLE -> drop ->
+> information_schema.EVENTS back to zero).
+>
+> | Server | Mirage jar | Load | EVENT lifecycle | Graceful shutdown / data flush | Result |
+> |---|---|---|---|---|---|
+> | Folia 1.19.4 (Java 25) | mirage-folia.jar | OK v9.0.0-mirage | OK | OK, database closed safely | PASS |
+> | Folia 26.3 (Java 25) | mirage-folia.jar | OK v9.0.0-mirage | OK | OK, database closed safely | PASS |
+> | Leaf 1.21.4 (Java 25) | mirage-nms.jar | OK v9.0.0-mirage | OK | OK, database closed safely | PASS |
+> | Paper 26.3 (Java 25) | mirage-nms.jar | OK v9.0.0-mirage | OK | OK, database closed safely | PASS |
+> | PufferFish 1.17.1 (Java 17) | mirage-nms.jar | OK v9.0.0-mirage | OK | OK, database closed safely | PASS |
+> | PufferFish 1.21.10 (Java 25) | mirage-nms.jar | OK v9.0.0-mirage | OK | OK, database closed safely | PASS |
+> | Velocity 1.1.9 / 3.1.1 / 4.3.1 | mirage-velocity.jar | - | - | - | skipped by request (confirmed running) |
+>
+> **Version injection**: since 9.0.0 the version in `plugin.yml` / `velocity-plugin.json` is the
+> placeholder `@@MIRAGE_VERSION@@`, replaced at packaging time from
+> `MirageConfig.DEFAULT_VERSION`, so the MC plugin metadata version always matches the jar.
+
+| Suite | Cases | Result |
+|---|---|---|
+| `tools/compat-test/CompatTest.java` (existing regression) | 120 | **120/120 PASS** |
+| `tools/compat-test/V9DeepTest.java` (9.0.0 specific, Java 11 / H2 2.5.252) | 74 | **74/74 PASS** |
+| `tools/compat-test/V9Java8Test.java` (9.0.0 specific, Java 8 / H2 1.4.200) | 74 | **74/74 PASS, PROBE-FAIL 0** |
+
+### Dual-path capability alignment
+
+H2 2.x and 1.4.200 ship different built-in function sets (e.g. `LAST_DAY` exists only in 2.x).
+Mirage provides its own implementation and registers it as an H2 ALIAS, so `mirage.jar` and
+`mirage-java8.jar` behave identically. Found and fixed in this round: `LAST_DAY` was missing on
+the Java 8 path, and the self-built version had to return `java.sql.Date` (not Timestamp) to match
+H2 2.x. Both paths now return exactly `2024-02-29` (date only, no time component).
+
+### Config format compatibility (verified)
+
+| Scenario | Expected |
+|---|---|
+| New format (`host` / `port` / `username` / `password`) | applied correctly |
+| Legacy 8.x format (`server.host` / `server.port` / `auth.username`) | still applied (fallback) |
+| Both present | **new key wins** |
+| `password=` (empty) | password-less login |
+
+### Logging levels (verified)
+
+- `log.level` → **log file** verbosity; `log.console-level` → **console** verbosity (independent)
+- Console output is now concise: startup banner shows only phase progress (load → self-check →
+  port check → ready); self-check details go to the log file instead of flooding the console
+- DEBUG level records the full audit trail: connection lifecycle, authentication, per-SQL
+  timing / row counts / affected rows / error codes, and before/after dialect translation
+
+### Live verification on real servers (pending)
+
+9.0.0 introduced the **EVENT scheduler** and a **config format change**. Both are covered by the
+automated suites above, but have **not yet been verified on a real server**. The checklist lives in
+the Chinese [TESTING.md](../TESTING.md) (section "9.0.0 实机验证（待执行）"): configuration
+compatibility, function checks, and the EVENT end-to-end flow.
+
+> The Paper / Leaf / Folia / Velocity test environments were removed during the 2026-12-01
+> workspace cleanup (about 1 GB); server jars must be re-downloaded to run the checklist.

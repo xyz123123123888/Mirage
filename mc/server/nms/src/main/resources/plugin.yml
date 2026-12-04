@@ -1,5 +1,5 @@
 name: Mirage
-version: 8.4.0-mirage
+version: '@@MIRAGE_VERSION@@'
 main: mirage.mc.nms.MiragePlugin
 api-version: '1.13'
 load: STARTUP

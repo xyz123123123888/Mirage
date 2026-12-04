@@ -10,6 +10,10 @@ public class Session {
     public String currentDb = "h2test";
     public boolean autocommit = true;
     public long lastInsertId = 0;   // 本会话最后插入的自增 ID
+    /** 上一条 DML 影响行数（MySQL ROW_COUNT() 语义）。 */
+    public long lastAffectedRows = 0;
+    /** MySQL 用户变量（@name），本会话有效。 */
+    public final Map<String, String> userVars = new java.util.concurrent.ConcurrentHashMap<>();
     private Connection h2conn;
 
     /** 当前线程绑定的会话（每个连接一个线程，故可安全用 ThreadLocal）。 */
@@ -68,6 +72,18 @@ public class Session {
     public void setAutoCommit(boolean on) throws SQLException {
         conn().setAutoCommit(on);
         autocommit = on;
+    }
+
+    /** 读取用户变量（不存在返回 null）。 */
+    public String userVar(String name) {
+        return userVars.get(name);
+    }
+
+    /** 写入用户变量。 */
+    public void setUserVar(String name, String value) {
+        if (name == null) return;
+        if (value == null) userVars.remove(name);
+        else userVars.put(name, value);
     }
 
     public void close() {

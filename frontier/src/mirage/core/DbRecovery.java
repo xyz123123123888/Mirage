@@ -38,25 +38,29 @@ public class DbRecovery {
     static void logLine(String level, String msg) {
         String line = "[" + new SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS").format(new java.util.Date()) + "] [" + level + "] " + msg;
         synchronized (logLock) {
-            // 走 LogSink：MC 插件注入 plugin.getLogger()，独立运行回退 System.out/err
+            // 恢复日志文件：始终记录全部级别（含 DEBUG），便于事后审计与深度排障
+            if (log != null) log.println(line);
+            // 控制台 / 宿主 logger：DEBUG 不进（自检细节属于内部信息，只留文件）
             if ("ERROR".equals(level)) LogSink.error(msg);
             else if ("WARN".equals(level)) LogSink.warn(msg);
+            else if ("DEBUG".equals(level)) { /* 仅文件 */ }
             else LogSink.info(msg);
-            if (log != null) log.println(line);
         }
     }
     static void info(String m) { logLine("INFO", m); }
+    /** DEBUG 级：自检细节等冗长信息，默认不在控制台显示（log.level=DEBUG 才可见）。 */
+    static void debug(String m) { logLine("DEBUG", m); }
     static void warn(String m) { logLine("WARN", m); }
     static void error(String m) { logLine("ERROR", m); }
 
     /** 安全连接：信任 H2 锁机制 + 完整性校验 + 独立日志。 */
     static Connection safeConnect(String url) throws SQLException {
         initLog();
-        info("=== 启动数据库连接 ===");
+        debug("=== 启动数据库连接 ===");
         Connection c;
         try {
             c = DriverManager.getConnection(url, Db.USER, Db.PASSWORD);
-            info("连接成功");
+            debug("连接成功");
         } catch (SQLException e) {
             String msg = e.getMessage() == null ? "" : e.getMessage().toLowerCase();
             if (msg.contains("already in use") || msg.contains("lock") || msg.contains("正在使用")) {
@@ -75,7 +79,7 @@ public class DbRecovery {
             try { c.close(); } catch (Exception ignore) {}
             throw new SQLException("数据库损坏，已保护现场，请人工检查数据库文件");
         }
-        info("=== 数据库连接就绪 ===");
+        debug("=== 数据库连接就绪 ===");
         return c;
     }
 
@@ -107,10 +111,10 @@ public class DbRecovery {
         try (Statement st = c.createStatement()) {
             try (ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES")) {
                 rs.next();
-                info("校验：系统表可读，共 " + rs.getInt(1) + " 张表");
+                debug("校验：系统表可读，共 " + rs.getInt(1) + " 张表");
             }
             st.execute("CHECKPOINT");
-            info("校验：CHECKPOINT 成功");
+            debug("校验：CHECKPOINT 成功");
             int broken = 0, total = 0;
             List<String[]> tables = new ArrayList<>();
             try (ResultSet rs = st.executeQuery("SELECT TABLE_SCHEMA, TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA NOT IN ('INFORMATION_SCHEMA')")) {
@@ -129,7 +133,7 @@ public class DbRecovery {
                     if (VERIFY_FULL || rowCount <= VERIFY_FULL_THRESHOLD) {
                         long rows = 0;
                         try (ResultSet rs = st2.executeQuery("SELECT * FROM " + full)) { while (rs.next()) rows++; }
-                        info("表 " + t[0] + "." + t[1] + " 全表扫描 " + rows + " 行 OK");
+                        debug("表 " + t[0] + "." + t[1] + " 全表扫描 " + rows + " 行 OK");
                     } else {
                         // 分散采样：OFFSET 0, 1/4, 1/2, 3/4, 末尾
                         long scanned = 0;
@@ -138,7 +142,7 @@ public class DbRecovery {
                             String sql = "SELECT * FROM " + full + " LIMIT " + VERIFY_SAMPLE_ROWS + " OFFSET " + offset;
                             try (ResultSet rs = st2.executeQuery(sql)) { while (rs.next()) scanned++; }
                         }
-                        info("表 " + t[0] + "." + t[1] + " 分散采样 " + scanned + " 行（共 " + rowCount + " 行，" + VERIFY_SAMPLE_POINTS + " 个采样点）OK");
+                        debug("表 " + t[0] + "." + t[1] + " 分散采样 " + scanned + " 行（共 " + rowCount + " 行，" + VERIFY_SAMPLE_POINTS + " 个采样点）OK");
                     }
                 } catch (Exception te) {
                     warn("表 " + t[0] + "." + t[1] + " 校验失败（忽略，属用户数据）: " + te.getMessage());
@@ -147,7 +151,7 @@ public class DbRecovery {
                 }
             }
             if (broken > 0) {
-                info("校验完成：共 " + total + " 表，" + broken + " 张异常（已忽略，不影响整体）");
+                debug("校验完成：共 " + total + " 表，" + broken + " 张异常（已忽略，不影响整体）");
                 info("⚠️ 损坏表清单（可 DROP 或从备份恢复）: " + BROKEN_TABLES);
                 warn("========================================");
                 warn("⚠️  警告：检测到 " + broken + " 张损坏表");
@@ -155,7 +159,7 @@ public class DbRecovery {
                 warn("    这些表仍可 DROP/ALTER，但数据读取可能报错。");
                 warn("========================================");
             } else {
-                info("校验完成：共 " + total + " 表，全部正常（含数据页扫描）");
+                debug("校验完成：共 " + total + " 表，全部正常（含数据页扫描）");
             }
             return true;
         } catch (Exception e) {

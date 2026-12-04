@@ -17,14 +17,54 @@ public class SqlRouter {
             {"REVERSE",         "reverse"},
             {"SUBSTRING_INDEX", "substringIndex"},
             {"FIELD",           "field"},
-            {"DATE_FORMAT",     "dateFormat"}
+            {"DATE_FORMAT",     "dateFormat"},
+            {"MD5",             "md5"},
+            {"SHA1",            "sha1"},
+            {"SHA2",            "sha2"},
+            {"HEX",             "hex"},
+            {"UNHEX",           "unhex"},
+            {"JSON_EXTRACT",    "jsonExtract"},
+            {"JSON_UNQUOTE",    "jsonUnquote"},
+            {"JSON_LENGTH",     "jsonLength"},
+            // ===== Mirage 9.0.0 新增 =====
+            {"ELT",             "elt"},
+            {"FIND_IN_SET",     "findInSet"},
+            {"FORMAT",          "format"},
+            {"POW",             "pow"},
+            {"POWER",           "pow"},
+            {"TO_BASE64",       "toBase64"},
+            {"FROM_BASE64",     "fromBase64"},
+            {"ADDDATE",         "addDate"},
+            {"ADDTIME",         "addTime"},
+            {"TIME_TO_SEC",     "timeToSec"},
+            {"SEC_TO_TIME",     "secToTime"},
+            {"MAKETIME",        "makeTime"},
+            {"MAKEDATE",        "makeDate"},
+            {"TO_DAYS",         "toDays"},
+            {"FROM_DAYS",       "fromDays"},
+            {"TIME_FORMAT",     "timeFormat"},
+            {"WEEKDAY",         "weekday"},
+            {"YEARWEEK",        "yearWeek"},
+            {"MICROSECOND",     "microsecond"},
+            {"UNIX_TIMESTAMP",  "unixTimestamp"},
+            {"PERIOD_ADD",      "periodAdd"},
+            {"PERIOD_DIFF",     "periodDiff"},
+            {"JSON_CONTAINS",   "jsonContains"},
+            // LAST_DAY：H2 2.x 内置，但 H2 1.4.200（Java 8 路径）没有，自带实现保证两 jar 一致
+            {"LAST_DAY",        "lastDay"}
         };
         for (String[] fn : funcs) {
             try (Statement st = h2.createStatement()) {
                 try { st.execute("DROP ALIAS IF EXISTS " + fn[0]); } catch (Exception ignore) {}
                 st.execute("CREATE ALIAS " + fn[0] + " FOR \"mirage.core.MySqlFunctions." + fn[1] + "\"");
             } catch (Exception e) {
-                LogSink.warn("[SqlRouter] 注册函数 " + fn[0] + " 失败: " + e.getMessage());
+                // H2 已有同名内置函数（如 POWER / UNIX_TIMESTAMP）时，忽略即可
+                String fm = e.getMessage() == null ? "" : e.getMessage();
+                if (fm.contains("already exists")) {
+                    LogSink.warn("[SqlRouter] 函数 " + fn[0] + " 已存在（H2 内置），跳过注册");
+                } else {
+                    LogSink.warn("[SqlRouter] 注册函数 " + fn[0] + " 失败: " + fm);
+                }
             }
         }
     }
@@ -53,6 +93,7 @@ public class SqlRouter {
 
     static synchronized QueryResult route(String rawSql, Session session) {
         String sql = rawSql.trim();
+        LogSink.debug("[SqlRouter] 收到 SQL (conn=" + session.connId + "): " + sql);
         if (sql.startsWith("/*")) {
             int i = sql.indexOf("*/");
             if (i > 0) sql = sql.substring(i + 2).trim();
@@ -72,6 +113,11 @@ public class SqlRouter {
             }
             // ===== 连接仪式 =====
             if (low.startsWith("select @@")) return selectVars(sql);
+            // 用户变量 SELECT @x
+            if (low.startsWith("select ")) {
+                QueryResult uvr = UserVars.selectUserVars(sql, session);
+                if (uvr != null) return uvr;
+            }
             if (low.startsWith("select ") && isMultiFuncSelect(low)) return multiFuncSelect(sql, low, session);
             if (low.startsWith("select connection_id(")) return single("CONNECTION_ID()", String.valueOf(session.connId));
             if (low.startsWith("select database(")) return single("DATABASE()", session.currentDb);
@@ -82,6 +128,7 @@ public class SqlRouter {
             if (low.startsWith("select version(")) return single("VERSION()", versionStr());
             if (low.startsWith("select user(") || low.startsWith("select current_user")) return single("USER()", session.user + "@localhost");
             if (low.startsWith("select last_insert_id(")) return single("LAST_INSERT_ID()", String.valueOf(session.lastInsertId));
+            if (low.startsWith("select row_count(")) return single("ROW_COUNT()", String.valueOf(session.lastAffectedRows));
 
             // ===== 事务控制 =====
             if (low.startsWith("begin") || low.startsWith("start transaction")) {
@@ -98,6 +145,9 @@ public class SqlRouter {
                 boolean on = !low.contains("=0") && !low.contains(" = 0") && !low.contains("off");
                 try { session.setAutoCommit(on); return ok(); } catch (SQLException e) { return QueryResult.error(1064, "42000", e.getMessage()); }
             }
+
+            // ===== 用户变量 SET @x = ... =====
+            if (UserVars.isSetUserVar(low)) return UserVars.setUserVars(sql, session);
 
             // ===== 会话控制 =====
             if (low.startsWith("set ") || low.startsWith("set names") || low.startsWith("set @@")) return ok();
@@ -122,13 +172,26 @@ public class SqlRouter {
             // ===== 表锁（导出时常用，直接忽略）=====
             if (low.startsWith("lock tables") || low.startsWith("unlock tables")) return ok();
 
-            // ===== 存储过程/函数/触发器/事件（H2 不支持，优雅忽略）=====
+            // ===== 存储过程/函数/触发器（H2 不支持，优雅忽略）=====
             if (low.startsWith("create procedure") || low.startsWith("create function")
-                || low.startsWith("create trigger") || low.startsWith("create event")) return ok();
+                || low.startsWith("create trigger")) return ok();
             if (low.startsWith("drop procedure") || low.startsWith("drop function")
-                || low.startsWith("drop trigger") || low.startsWith("drop event")) return ok();
-            if (low.startsWith("alter procedure") || low.startsWith("alter function")
-                || low.startsWith("alter event")) return ok();
+                || low.startsWith("drop trigger")) return ok();
+            if (low.startsWith("alter procedure") || low.startsWith("alter function")) return ok();
+
+            // ===== MySQL EVENT（Mirage 自带调度器实现）=====
+            if (low.startsWith("create event")) {
+                QueryResult qr = EventStatements.createEvent(sql, session);
+                if (qr != null) return qr;
+            }
+            if (low.startsWith("alter event")) {
+                QueryResult qr = EventStatements.alterEvent(sql);
+                if (qr != null) return qr;
+            }
+            if (low.startsWith("drop event")) {
+                QueryResult qr = EventStatements.dropEvent(sql);
+                if (qr != null) return qr;
+            }
 
             // ===== 表维护命令（MySQL 返回结果表，这里返回空表）=====
             if (low.startsWith("analyze table") || low.startsWith("optimize table")
@@ -144,8 +207,8 @@ public class SqlRouter {
             if (low.startsWith("show create table")) return MetaTable.showCreateTable(MetaTable.extractTableName(sql), session);
             if (low.startsWith("show columns") || low.startsWith("show full columns") || low.startsWith("describe ") || low.startsWith("desc ")) return MetaTable.describeTable(MetaTable.extractTableName(sql), session);
             if (low.startsWith("show table status")) return MetaShow.showTableStatus(session, sql);
-            if (low.startsWith("show variables")) return MetaShow.showVariables();
-            if (low.startsWith("show ") && low.contains(" status")) return MetaShow.showStatus();
+            if (low.startsWith("show variables")) return MetaShow.showVariables(sql);
+            if (low.startsWith("show ") && low.contains(" status")) return MetaShow.showStatus(sql);
             if (low.startsWith("show engines")) return MetaShow.showEngines();
             if (low.startsWith("show charset") || low.startsWith("show character set")) return MetaShow.showCharset();
             if (low.startsWith("show collation")) return MetaShow.showCollation();
@@ -154,7 +217,7 @@ public class SqlRouter {
             if (low.startsWith("show function status")) return MetaShow.emptyRoutine("FUNCTION");
             if (low.startsWith("show procedure status")) return MetaShow.emptyRoutine("PROCEDURE");
             if (low.startsWith("show triggers")) return MetaShow.emptyTriggers();
-            if (low.startsWith("show events")) return MetaShow.emptyEvents();
+            if (low.startsWith("show events")) return EventStatements.showEvents(session);
             if (low.startsWith("show open tables")) return MetaShow.emptyOpenTables();
             if (low.startsWith("show grants")) return MetaShow.emptyGrants();
             if (low.startsWith("show create view") || low.startsWith("show create procedure")
@@ -173,6 +236,29 @@ public class SqlRouter {
             // 方言翻译：ALTER VIEW → CREATE OR REPLACE VIEW
             if (low.startsWith("alter view")) {
                 return forward(sql.replaceAll("(?i)^\\s*alter\\s+view", "CREATE OR REPLACE VIEW"), session);
+            }
+
+            // 方言翻译：ALTER TABLE 多子句拆分为多条独立 ALTER（H2 不支持单条 ALTER 用逗号连接多个子句）
+            if (low.startsWith("alter table")) {
+                // 先按顶层逗号拆子句（跳过括号内/字符串内的逗号）
+                List<String> parts = splitAlterTable(sql);
+                if (parts == null) parts = new ArrayList<String>(java.util.Collections.singletonList(sql));
+                for (String part : parts) {
+                    // ALTER TABLE 子句展开为多条 H2 语句
+                    // 顺序：AlterTableOps（覆盖面广） -> expandChangeColumn（CHANGE COLUMN 兼容）
+                    List<String> expanded = AlterTableOps.expand(part);
+                    if (expanded == null) expanded = expandChangeColumn(part);
+                    if (expanded != null) {
+                        for (String sub : expanded) {
+                            QueryResult qr = forward(sub, session);
+                            if (qr.isError) return qr;
+                        }
+                    } else {
+                        QueryResult qr = forward(part, session);
+                        if (qr.isError) return qr;
+                    }
+                }
+                return ok();
             }
 
             // 方言翻译：RENAME TABLE a TO b → ALTER TABLE a RENAME TO b
@@ -236,6 +322,52 @@ public class SqlRouter {
         }
         qr.rows.add(row);
         return qr;
+    }
+
+    /**
+     * 把 ALTER TABLE t 子句1, 子句2 拆成多条独立 ALTER 语句。
+     * H2 不支持单条 ALTER 用逗号连接多个子句。
+     * 单子句返回 null。拆分时跳过括号内和字符串内的逗号。
+     */
+    static List<String> splitAlterTable(String sql) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile(
+            "(?i)^\\s*(ALTER\\s+TABLE\\s+(?:IF\\s+EXISTS\\s+)?[\\w\\u0060\".]+)\\s+(.+)$",
+            java.util.regex.Pattern.DOTALL
+        ).matcher(sql.trim());
+        if (!m.matches()) return null;
+        String prefix = m.group(1);
+        String body = m.group(2).trim();
+        if (body.endsWith(";")) body = body.substring(0, body.length() - 1).trim();
+
+        List<String> clauses = new ArrayList<>();
+        int depth = 0;
+        char quote = 0;
+        int start = 0;
+        for (int i = 0; i < body.length(); i++) {
+            char c = body.charAt(i);
+            if (quote != 0) {
+                if (c == quote) {
+                    if (i + 1 < body.length() && body.charAt(i + 1) == quote) { i++; }
+                    else quote = 0;
+                }
+                continue;
+            }
+            if (c == 0x27 || c == 0x22 || c == 0x60) { quote = c; continue; }
+            if (c == 0x28) depth++;
+            else if (c == 0x29) depth--;
+            else if (c == 0x2C && depth == 0) {
+                clauses.add(body.substring(start, i).trim());
+                start = i + 1;
+            }
+        }
+        clauses.add(body.substring(start).trim());
+
+        if (clauses.size() <= 1) return null;
+        List<String> result = new ArrayList<>();
+        for (String cl : clauses) {
+            if (!cl.isEmpty()) result.add(prefix + " " + cl);
+        }
+        return result.size() > 1 ? result : null;
     }
 
     /** 顶层逗号分割（不切分括号内）。 */
@@ -387,18 +519,18 @@ public class SqlRouter {
 
     // ===== information_schema =====
     static QueryResult infoSchemaSelect(String sql, String low, Session session) throws SQLException {
-        if (low.contains("information_schema.events")) return MetaShow.emptyEvents();
+        if (low.contains("information_schema.events")) return EventStatements.infoEvents(sql, session);
         if (low.contains("information_schema.triggers")) return MetaShow.emptyTriggers();
         if (low.contains("information_schema.routines")) return MetaShow.emptyRoutine("FUNCTION");
         if (low.contains("information_schema.schemata")) {
             if (low.contains("default_collation_name")) return single("DEFAULT_COLLATION_NAME", "utf8mb4_0900_ai_ci");
             return schemaList();
         }
-        if (low.contains("information_schema.columns")) return columnsForTable(extractQuoted(sql, "TABLE_NAME"), extractQuoted(sql, "TABLE_SCHEMA"));
+        if (low.contains("information_schema.columns")) return InfoSchema.query(sql, "columns", session);
         if (low.contains("information_schema.referential_constraints")) return MetaShow.emptyRefConstraints();
         if (low.contains("information_schema.statistics")) return MetaShow.emptyStatistics();
         if (low.contains("information_schema.key_column_usage")) return MetaShow.emptyKeyColumnUsage();
-        if (low.contains("information_schema.tables")) return infoSchemaTablesQ(extractQuoted(sql, "TABLE_SCHEMA"));
+        if (low.contains("information_schema.tables")) return InfoSchema.query(sql, "tables", session);
         if (low.contains("information_schema.views")) {
             QueryResult qr = new QueryResult(); qr.isResultset = true;
             qr.colNames.add("TABLE_NAME"); qr.colTypes.add(253);
@@ -628,6 +760,17 @@ public class SqlRouter {
      *  - IF(c,a,b) → CASEWHEN(c,a,b)
      *  - DATEDIFF(a,b) → DATEDIFF('DAY',a,b) */
     static String translateDialect(String s) {
+        // ADDDATE(d, INTERVAL n unit) → DATEADD('unit', n, d)（H2 不认 INTERVAL 关键字）
+        s = java.util.regex.Pattern.compile(
+            "(?i)ADDDATE\\s*\\(\\s*([^,]+?)\\s*,\\s*INTERVAL\\s+(-?\\d+)\\s+(DAY|MONTH|YEAR|HOUR|MINUTE|SECOND|WEEK)\\s*\\)"
+        ).matcher(s).replaceAll("DATEADD('$3', $2, $1)");
+        // MySQL TIME(timestamp_expr) → H2 CAST(expr AS TIME)
+        // H2 的 TIME 是类型构造器，不接受 TIMESTAMP 输入。
+        s = s.replaceAll("(?i)(?<![A-Z_])TIME\\s*\\(((?:[^()]|\\([^()]*\\))*)\\)", "CAST($1 AS TIME)");
+        // MySQL 允许 TRUNCATE tbl（省略 TABLE），H2 要求 TRUNCATE TABLE tbl
+        s = s.replaceAll("(?i)^\\s*TRUNCATE\\s+(?!TABLE\\b)([^\\s;]+)", "TRUNCATE TABLE $1");
+        // MySQL CONVERT(expr USING charset) → H2 只认 CONVERT(expr, type)；字符集转换等于原样保留
+        s = s.replaceAll("(?i)CONVERT\\s*\\(((?:[^()]|\\([^()]*\\))*?)\\s+USING\\s+\\w+\\s*\\)", "$1");
         // SET 类型
         s = s.replaceAll("(?i)\\bSET\\s*\\([^)]*\\)", "VARCHAR(255)");
         // 整数/浮点显示宽度
@@ -649,10 +792,223 @@ public class SqlRouter {
             "(?i)STR_TO_DATE\\s*\\(\\s*('[^']*'|[^,]+?)\\s*,\\s*'([^']*)'\\s*\\)"
         ).matcher(s).replaceAll("PARSEDATETIME($1, '$2')");
         s = convertDateFormat(s);
+        // MySQL 列级 COLLATE（H2 不支持，字符集固定 UTF-8）
+        s = s.replaceAll("(?i)\\bCOLLATE\\s*=?\\s*'[^']*'", "");
+        s = s.replaceAll("(?i)\\bCOLLATE\\s*=?\\s*[a-zA-Z0-9_]+\\b", "");
+        // ZEROFILL（MySQL 显示修饰符，H2 不支持）
+        s = s.replaceAll("(?i)\\bZEROFILL\\b", "");
+        // FIRST（H2 不支持列位置 FIRST）
+        s = s.replaceAll("(?i)\\s+FIRST\\b", "");
+        // CHANGE COLUMN 由 expandChangeColumn 展开为多条 H2 语句（translateDialect 只能返回单串）
+        // CAST(x AS UNSIGNED/SIGNED) → CAST(x AS BIGINT)（H2 不认识 UNSIGNED 类型）
+        // 必须在下面的 UNSIGNED 剥离之前做，否则类型名已被删掉
+        s = s.replaceAll("(?i)\\bCAST\\s*\\(([^()]*)\\s+AS\\s+UNSIGNED\\s*\\)", "CAST($1 AS BIGINT)");
+        s = s.replaceAll("(?i)\\bCAST\\s*\\(([^()]*)\\s+AS\\s+SIGNED\\s*\\)", "CAST($1 AS BIGINT)");
         // UNSIGNED 修饰符（H2 不支持）
         s = s.replaceAll("(?i)\\bUNSIGNED\\b", "");
         // REVERSE 不支持，保留（H2 无），跳过
         return s;
+    }
+
+    /**
+     * MySQL ALTER TABLE ... CHANGE COLUMN old new &lt;定义&gt; → 展开为多条 H2 语句。
+     *
+     * H2 限制（实测 1.4.200 / 2.5.252 一致）：
+     *  - 一条 ALTER 内不能逗号分隔多个动作，必须拆成多条独立 ALTER
+     *  - SET DATA TYPE 与 SET NULL / SET DEFAULT 不能写在同一条
+     *  - 不支持重排既有列（ALTER COLUMN x FIRST/AFTER 会报 Unknown data type）
+     *    → FIRST/AFTER 仅在 ADD COLUMN 场景生效，CHANGE COLUMN 的位置子句无法还原
+     *
+     * 展开顺序：RENAME（异名时）→ SET DATA TYPE → SET NULL/NOT NULL → SET DEFAULT
+     * 非 CHANGE COLUMN 语句返回 null，交给原路径处理。
+     */
+    /**
+     * MySQL ALTER TABLE ... CHANGE COLUMN old new <def> -> 展开为多条 H2 语句。
+     *
+     * H2 限制（实测 1.4.200 / 2.5.252 一致）：
+     *  - 一条 ALTER 内不能逗号分隔多个动作，必须拆成多条独立 ALTER
+     *  - SET DATA TYPE 与 SET NULL / SET DEFAULT 不能写在同一条
+     *  - 不支持重排既有列（ALTER COLUMN x FIRST/AFTER 会报 Unknown data type）
+     *    -> FIRST/AFTER 仅在 ADD COLUMN 场景生效，CHANGE COLUMN 的位置子句无法还原
+     *
+     * 展开顺序：RENAME（异名时）-> SET DATA TYPE -> SET NULL/NOT NULL -> SET DEFAULT
+     * 非 CHANGE COLUMN 语句返回 null，交给原路径处理。
+     *
+     * 实现说明：用字符串扫描而非正则解析标识符，避免反引号/中文/空格的贪婪匹配问题。
+     */
+    static List<String> expandChangeColumn(String sql) {
+        String s = sql.trim();
+        if (s.endsWith(";")) s = s.substring(0, s.length() - 1).trim();
+
+        // 定位 CHANGE COLUMN 关键字（忽略大小写）
+        int kw = indexOfKeyword(s, "CHANGE", 0);
+        if (kw < 0) return null;
+        int after = skipSpaces(s, kw + 6);
+        if (!startsWithKeyword(s, after, "COLUMN")) return null;
+        after = skipSpaces(s, after + 6);
+
+        // 前缀 = ALTER TABLE <表名>，表名从 TABLE 关键字后取到 CHANGE 之前
+        int tblIdx = indexOfKeyword(s, "TABLE", 0);
+        if (tblIdx < 0) return null;
+        int tp = skipSpaces(s, tblIdx + 5);
+        String tname = readIdent(s, tp);
+        if (tname == null || tname.isEmpty()) return null;
+        String prefix = s.substring(0, tblIdx + 5).trim() + " " + s.substring(tp, tp + identLength(s, tp));
+
+        // 旧列名 / 新列名
+        String oldName = readIdent(s, after);
+        if (oldName == null || oldName.isEmpty()) return null;
+        int p = skipSpaces(s, after + identLength(s, after));
+        String newName = readIdent(s, p);
+        if (newName == null || newName.isEmpty()) return null;
+        int q = skipSpaces(s, p + identLength(s, p));
+
+        // 余下为列定义
+        String def = s.substring(q).trim();
+        if (def.isEmpty()) return null;
+
+        String type = extractColumnType(def);
+        if (type == null) return null;
+        boolean notNull = def.matches("(?is).*\\bNOT\\s+NULL\\b.*") && !def.matches("(?is).*\\bNULL\\s+DEFAULT\\b.*");
+        boolean hasNull = def.matches("(?is).*\\bNULL\\b.*");
+        String defaultValue = extractColumnDefault(def);
+        boolean dropDefault = def.matches("(?is).*\\bDEFAULT\\s+NULL\\b.*");
+
+        List<String> out = new ArrayList<>();
+        String col = quoteIdent2(oldName);
+        if (!oldName.equalsIgnoreCase(newName)) {
+            out.add(prefix + " ALTER COLUMN " + col + " RENAME TO " + quoteIdent2(newName));
+            col = quoteIdent2(newName);
+        }
+        out.add(prefix + " ALTER COLUMN " + col + " SET DATA TYPE " + type);
+        if (notNull) out.add(prefix + " ALTER COLUMN " + col + " SET NOT NULL");
+        else if (hasNull) out.add(prefix + " ALTER COLUMN " + col + " SET NULL");
+        if (defaultValue != null) {
+            if (dropDefault) out.add(prefix + " ALTER COLUMN " + col + " SET DEFAULT NULL");
+            else out.add(prefix + " ALTER COLUMN " + col + " SET DEFAULT " + defaultValue);
+        }
+        return out;
+    }
+
+    /** 跳过空白字符，返回新位置。 */
+    static int skipSpaces(String s, int i) {
+        while (i < s.length() && Character.isWhitespace(s.charAt(i))) i++;
+        return i;
+    }
+
+    /** 判断 s 从 i 处是否以关键字 kw 开头（忽略大小写，后面须为非标识符字符）。 */
+    static boolean startsWithKeyword(String s, int i, String kw) {
+        if (i + kw.length() > s.length()) return false;
+        if (!s.regionMatches(true, i, kw, 0, kw.length())) return false;
+        int after = i + kw.length();
+        if (after >= s.length()) return true;
+        char c = s.charAt(after);
+        return !Character.isLetterOrDigit(c) && c != (char)95;
+    }
+
+    /** 从 i 处开始查找关键字，返回其起始下标；找不到返回 -1。 */
+    static int indexOfKeyword(String s, String kw, int from) {
+        int n = s.length(), len = kw.length();
+        for (int i = from; i + len <= n; i++) {
+            if (i > 0) {
+                char prev = s.charAt(i - 1);
+                if (Character.isLetterOrDigit(prev) || prev == (char)95) continue;
+            }
+            if (s.regionMatches(true, i, kw, 0, len) && startsWithKeyword(s, i, kw)) return i;
+        }
+        return -1;
+    }
+
+    /** 读取一个标识符（反引号/双引号/裸标识符），返回其内容（去掉引号）。 */
+    static String readIdent(String s, int i) {
+        if (i >= s.length()) return null;
+        char c = s.charAt(i);
+        if (c == (char)96 || c == (char)34) {
+            int j = i + 1;
+            while (j < s.length()) {
+                if (s.charAt(j) == c) return s.substring(i + 1, j);
+                j++;
+            }
+            return null;
+        }
+        int j = i;
+        while (j < s.length()) {
+            char d = s.charAt(j);
+            if (Character.isLetterOrDigit(d) || d == (char)95) { j++; continue; }
+            break;
+        }
+        if (j == i) return null;
+        return s.substring(i, j);
+    }
+
+    /** 标识符在字符串中占用的长度（含引号）。 */
+    static int identLength(String s, int i) {
+        if (i >= s.length()) return 0;
+        char c = s.charAt(i);
+        if (c == (char)96 || c == (char)34) {
+            int j = i + 1;
+            while (j < s.length()) {
+                if (s.charAt(j) == c) return j - i + 1;
+                j++;
+            }
+            return 0;
+        }
+        int j = i;
+        while (j < s.length()) {
+            char d = s.charAt(j);
+            if (Character.isLetterOrDigit(d) || d == (char)95) { j++; continue; }
+            break;
+        }
+        return j - i;
+    }
+
+    /** 去掉标识符的反引号（保留原样内容）。 */
+    static String unquoteIdent(String s) {
+        s = s.trim();
+        if (s.length() >= 2 && s.charAt(0) == 0x60 && s.charAt(s.length() - 1) == 0x60) {
+            return s.substring(1, s.length() - 1);
+        }
+        return s;
+    }
+
+    /** 用双引号包裹标识符（H2 标准引用符，中文列名安全）。 */
+    static String quoteIdent2(String s) {
+        String q = String.valueOf((char)96);
+        String dq = String.valueOf((char)34); return dq + s.replace(dq + dq, dq + dq + dq + dq) + dq;
+    }
+
+    /** 从列定义中提取类型（去掉 COLLATE / ZEROFILL / UNSIGNED / 可空 / 默认值 等修饰）。 */
+    static String extractColumnType(String def) {
+        String s = def;
+        s = s.replaceAll("(?i)\\bCOLLATE\\s*=?\\s*'[^']*'", "");
+        s = s.replaceAll("(?i)\\bCOLLATE\\s*=?\\s*[a-zA-Z0-9_]+\\b", "");
+        s = s.replaceAll("(?i)\\bZEROFILL\\b", "");
+        s = s.replaceAll("(?i)\\bUNSIGNED\\b", "");
+        // 去掉 DEFAULT 值（含括号 / 引号）
+        s = s.replaceAll("(?i)\\bDEFAULT\\s+(?:'(?:[^']|'')*'|\\([^)]*\\)|[^\\s,]+)", "");
+        // 去掉 NOT NULL / NULL
+        s = s.replaceAll("(?i)\\bNOT\\s+NULL\\b", "");
+        s = s.replaceAll("(?i)\\bNULL\\b", "");
+        // 去掉列位置 FIRST / AFTER x
+        s = s.replaceAll("(?i)\\s+AFTER\\s+(?:[\\w\\p{L}\\p{N}\\u0060]+|\\u0060[^\\u0060]+\\u0060)", "");
+        s = s.replaceAll("(?i)\\bCOMMENT\\s+'[^']*'", "");
+        s = s.replaceAll("(?i)\\bCHARACTER\\s+SET\\s+[a-zA-Z0-9_]+", "");
+        s = s.replaceAll("(?i)\\bAUTO_INCREMENT\\b", "");
+        s = s.trim();
+        if (s.isEmpty()) return null;
+        // 只取第一个类型词（含可选括号参数），其余应已被剥离
+        java.util.regex.Matcher mm = java.util.regex.Pattern.compile("([a-zA-Z]+(?:\\s*\\([^)]*\\))?)").matcher(s);
+        if (!mm.find()) return null;
+        return mm.group(1).trim();
+    }
+
+    /** 从列定义中提取 DEFAULT 值（保留原始字面量）。 */
+    static String extractColumnDefault(String def) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile(
+            "(?i)\\bDEFAULT\\s+('(?:[^']|'')*'|\\([^)]*\\)|[^\\s,]+)"
+        ).matcher(def);
+        if (!m.find()) return null;
+        return m.group(1);
     }
 
     /** 把 PARSEDATETIME 里的 MySQL 日期格式串转成 Java 格式（%Y→yyyy 等）。
@@ -753,7 +1109,13 @@ public class SqlRouter {
         // 剥离 MySQL 专有表选项（H2 不支持）
         s = cleanMysqlTableOptions(s);
         // 方言翻译（H2 不支持的语法 → 等价形式）
+        String beforeTranslate = s;
         s = translateDialect(s);
+        // 记录方言翻译决策（DEBUG 级）：翻译前后对照，便于排查"语句被改写成了什么"
+        if (!beforeTranslate.equals(s)) {
+            LogSink.debug("[SqlRouter] 方言翻译:\n  原文: " + beforeTranslate
+                + "\n  译后: " + s);
+        }
 
         final String finalSql = s;
         // 判断是否为插入语句（用于捕获自增 ID）
@@ -767,6 +1129,10 @@ public class SqlRouter {
                 }
                 QueryResult qr = new QueryResult();
                 qr.affectedRows = st.getUpdateCount();
+                // MySQL ROW_COUNT() 语义：记录上一条 DML 影响行数
+                if (qr.affectedRows >= 0 && !finalSql.trim().toLowerCase().startsWith("select")) {
+                    session.lastAffectedRows = qr.affectedRows;
+                }
                 if (isInsert && qr.affectedRows > 0) {
                     try {
                         long id = identityOf(cc, finalSql);
@@ -874,7 +1240,7 @@ public class SqlRouter {
     static String now() { return new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss").format(new java.util.Date()); }
     /** 服务器版本号（来自配置）。 */
     static String versionStr() {
-        return (FakeMysql.CONFIG != null) ? FakeMysql.CONFIG.version : "8.4.0-mirage";
+        return (FakeMysql.CONFIG != null) ? FakeMysql.CONFIG.version : MirageConfig.DEFAULT_VERSION;
     }
 
     // ===== SELECT @@vars =====

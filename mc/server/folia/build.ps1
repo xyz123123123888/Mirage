@@ -1,8 +1,9 @@
-﻿# Mirage Folia Plugin - build script
+# Mirage Folia Plugin - build script
 # Folia 是 Paper 的区域化多线程深度优化分支，线程模型与 API 约束与 Paper 差异极大，
 # 因此作为独立项目维护，与 nms/（NMS + Leaf）分开。
 $ErrorActionPreference = "Continue"
 Set-Location $PSScriptRoot
+. (Join-Path $PSScriptRoot "..\..\..\tools\New-PluginJar.ps1")
 
 $JDK  = "C:\Program Files\Java\jdk-25.0.3\bin"
 $JAVAC = "$JDK\javac.exe"
@@ -52,6 +53,21 @@ try {
 $meta = "src\main\resources\plugin.yml"
 if (-not (Test-Path $meta)) { Write-Host "  [FAIL] $meta missing"; exit 1 }
 Copy-Item $meta (Join-Path $TMP "plugin.yml") -Force
+
+# 从 MirageConfig.DEFAULT_VERSION 读取版本号，替换元数据里的占位符（保证与 jar 版本一致）
+            $cfgSrc = Join-Path (Resolve-Path (Join-Path $PSScriptRoot "..\..\..\..")).Path "frontier/src/mirage/core/MirageConfig.java"
+$ver = "9.0.0-mirage"
+if (Test-Path $cfgSrc) {
+  $m = Select-String -Path $cfgSrc -Pattern "DEFAULT_VERSION\s*=\s*""([^""]+)""" | Select-Object -First 1
+  if ($m -and $m.Matches.Count -gt 0) { $ver = $m.Matches[0].Groups[1].Value }
+}
+$metaPath = Join-Path $TMP "plugin.yml"
+if (Test-Path $metaPath) {
+  $c = [IO.File]::ReadAllText($metaPath, [Text.Encoding]::UTF8)
+  $c = $c.Replace("@@MIRAGE_VERSION@@", $ver)
+  [IO.File]::WriteAllText($metaPath, $c, (New-Object System.Text.UTF8Encoding($false)))
+  Write-Host ("  version injected: " + $ver)
+}
 # 按 Apache-2.0 要求，jar 内附带 LICENSE 与 NOTICE
 Copy-Item "LICENSE" (Join-Path $TMP "LICENSE") -Force
 Copy-Item "NOTICE"  (Join-Path $TMP "NOTICE")  -Force
@@ -61,8 +77,6 @@ Write-Host "  staging core class count = $coreCount"
 if ($coreCount -eq 0) { Write-Host "  [FAIL] core classes missing"; exit 1 }
 
 Write-Host "[3/3] Package -> $JAR_FOLIA"
-if (Test-Path $JAR_FOLIA) { Remove-Item $JAR_FOLIA -Force -ErrorAction SilentlyContinue }
-& $JAR cf $JAR_FOLIA -C $TMP .
-if ($LASTEXITCODE -ne 0) { Write-Host "  [FAIL] jar"; exit 1 }
+New-PluginJar -OutJar $JAR_FOLIA -StagingDir $TMP -MetaFirst @("plugin.yml","LICENSE","NOTICE")
 Remove-Item $TMP -Recurse -Force -ErrorAction SilentlyContinue
 Write-Host "[OK] done"

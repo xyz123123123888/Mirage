@@ -18,17 +18,29 @@ public class Console {
 
     static boolean color = true;
     static boolean toConsole = true;
-    /** 最低输出级别：0=DEBUG 1=INFO 2=WARN 3=ERROR（来自 log.level）。 */
+    /** 日志文件最低输出级别：0=DEBUG 1=INFO 2=WARN 3=ERROR（来自 log.level）。 */
     static int minLevel = 1;
+    /** 控制台最低输出级别：0=DEBUG 1=INFO（来自 log.console-level），独立于日志文件级别。 */
+    static int consoleLevel = 1;
 
     static void setLevel(String name) {
-        if (name == null) return;
+        minLevel = parseLevel(name, 1);
+    }
+
+    /** 控制台级别：只支持 DEBUG / INFO（控制台不刷 WARN/ERROR 细节，避免刷屏）。 */
+    static void setConsoleLevel(String name) {
+        consoleLevel = parseLevel(name, 1);
+        if (consoleLevel > 1) consoleLevel = 1;
+    }
+
+    private static int parseLevel(String name, int def) {
+        if (name == null) return def;
         switch (name.trim().toUpperCase()) {
-            case "DEBUG": minLevel = 0; break;
-            case "INFO":  minLevel = 1; break;
-            case "WARN":  minLevel = 2; break;
-            case "ERROR": minLevel = 3; break;
-            default: break;
+            case "DEBUG": return 0;
+            case "INFO":  return 1;
+            case "WARN":  return 2;
+            case "ERROR": return 3;
+            default: return def;
         }
     }
 
@@ -37,14 +49,16 @@ public class Console {
     private static String c(String code, String s) { return color ? code + s + RESET : s; }
     private static String ts() { return new SimpleDateFormat("HH:mm:ss").format(new Date()); }
 
-    public static void banner(String name, String version, int port, String host, String db, boolean h2Legacy) {
+    /**
+     * 启动横幅（最先输出）。
+     * 包含版本、说明与 Java 运行时信息；细节由后续 INFO 行给出。
+     */
+    public static void banner(String name, String version) {
         line();
         emit(c(BOLD + CYAN, "  " + name) + " " + c(GRAY, version));
         emit(c(GRAY, "  A MySQL-compatible proxy backed by H2."));
         line();
-        info("监听地址", host + ":" + port);
-        info("数据库", db + (h2Legacy ? " (H2 1.4.200)" : " (H2 2.x)"));
-        info("Java", System.getProperty("java.version"));
+        info("Java运行时", System.getProperty("java.version"));
         line();
     }
 
@@ -56,9 +70,12 @@ public class Console {
         emit("  " + c(GRAY, pad(k, 10)) + v);
     }
 
-    /** 统一出口：MC 插件已注入 LogSink 时走宿主 logger，否则 System.out。 */
+    /**
+     * 横幅等"原始块"输出：不加时间戳 / 级别标签，保持规划中的原始排版。
+     * MC 插件接管时同样直出（宿主 logger 会自行加前缀）。
+     */
     private static void emit(String s) {
-        LogSink.info(s);
+        LogSink.raw(s);
     }
 
     private static String pad(String s, int n) {
@@ -74,12 +91,11 @@ public class Console {
     public static void conn(String msg) { print(BLUE, "CONN", 1, msg); }
 
     private static void print(String color, String level, int rank, String msg) {
-        if (!toConsole || rank < minLevel) return;
-        String lvl = color + pad(level, 5) + RESET;
-        String line = c(GRAY, "[" + ts() + "] ") + lvl + " " + msg;
-        // 按级别走 LogSink：MC 插件接管后不再触碰 System.out/err
-        if (rank >= 3) LogSink.error(line);
-        else if (rank >= 2) LogSink.warn(line);
-        else LogSink.info(line);
+        if (!toConsole || rank < minLevel || rank < consoleLevel) return;
+        // 时间戳 / 级别标签 / 颜色统一由 LogSink 负责，避免重复加前缀
+        if (rank >= 3) LogSink.error(msg);
+        else if (rank >= 2) LogSink.warn(msg);
+        else if (rank == 0) LogSink.debug(msg);
+        else LogSink.info(msg);
     }
 }

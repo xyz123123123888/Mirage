@@ -115,10 +115,13 @@ public class Db {
         try {
             if (!conn.isClosed()) {
                 // 1) 把内存中的脏页刷入数据文件
+                //    注意：WRITE_DELAY=0 已保证每次提交都刷盘，
+                //    CHECKPOINT 只是"再刷一次"，失败不代表数据丢失。
+                //    常见失败原因：库被其它连接独占（如 EventScheduler 的持久化连接未关）。
                 try (Statement st = conn.createStatement()) {
                     st.execute("CHECKPOINT");
                 } catch (Exception e) {
-                    LogSink.warn("[Db] CHECKPOINT 失败: " + e.getMessage());
+                    LogSink.warn("[Db] CHECKPOINT 失败（数据已由 WRITE_DELAY=0 落盘，不影响一致性）: " + e.getMessage());
                 }
                 // 2) 提交挂起事务（正常情况下无）
                 try { conn.commit(); } catch (Exception ignore) {}
